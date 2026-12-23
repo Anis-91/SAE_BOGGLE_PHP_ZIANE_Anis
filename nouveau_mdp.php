@@ -16,7 +16,7 @@ if (!is_string($token)) {
 // on cherche le compte, seulement si le lien n'a pas expiré
 $stmt = $pdo->prepare("SELECT id, email FROM php_utilisateurs WHERE token_reset = :token AND token_expiration > :maintenant");
 $stmt->execute([
-    ':token'      => $token,
+    ':token'      => hash('sha256', $token),
     ':maintenant' => date('Y-m-d H:i:s')
 ]);
 $user = $stmt->fetch(PDO::FETCH_ASSOC);

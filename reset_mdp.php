@@ -26,40 +26,74 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             $update = $pdo->prepare("UPDATE php_utilisateurs SET token_reset = :token, token_expiration = :exp WHERE id = :id");
             $update->execute([
-                ':token' => $token,
+                ':token' => hash('sha256', $token), // jamais en clair dans la base
                 ':exp'   => $expiration,
                 ':id'    => $user['id']
             ]);
 
-            $mail = new PHPMailer(true);
-            try {
-                $mail->isSMTP();
-                // Utilisation du serveur SMTP effectif de l'université (univ-mlv.fr)
-                $mail->Host       = $_ENV['SMTP_HOST'] ?? 'smtp.univ-mlv.fr';
-                $mail->SMTPAuth   = false;
-                $mail->Port       = (int) ($_ENV['SMTP_PORT'] ?? 25);
-                $mail->Timeout    = 5;
-                $mail->CharSet    = 'UTF-8';
+            // APP_URL : adresse du site, à définir sur Render
+            $site = getenv('APP_URL') ?: 'http://localhost:8000';
+            $lien = $site . "/nouveau_mdp.php?token=" . $token;
 
-                $mail->setFrom('no-reply@univ-eiffel.fr', 'Boggle Online - UGE');
-                $mail->addAddress($email);
+            // Clé lue dans l'environnement, jamais écrite dans le code.
+            $cle = getenv('RELAY_API_KEY');
 
-                // APP_URL : adresse du site, à définir sur Render
-                $site = getenv('APP_URL') ?: 'http://localhost:8000';
-                $lien = $site . "/nouveau_mdp.php?token=" . $token;
-                
-                $mail->isHTML(true);
-                $mail->Subject = 'Boggle Online - Reinitialisation du mot de passe';
-                $mail->Body    = "Pour réinitialiser votre mot de passe, cliquez ici : <a href='{$lien}'>{$lien}</a>";
+            if ($cle !== false && $cle !== '') {
+                // en ligne : API relais de M. Fressin (Render bloque le SMTP)
+                $corps = json_encode([
+                    'type' => 'password_reset',
+                    'to'   => $email,
+                    'link' => $lien,
+                ], JSON_UNESCAPED_SLASHES);
 
-                // Test explicite du retour de send()
-                if ($mail->send()) {
-                    error_log("E-mail envoyé avec succès à " . $email);
-                } else {
-                    error_log("Échec lors de l'envoi de l'e-mail.");
+                $ch = curl_init('https://tfressin.fr/elearning/api/v1/send');
+                curl_setopt_array($ch, [
+                    CURLOPT_POST           => true,
+                    CURLOPT_POSTFIELDS     => $corps,
+                    CURLOPT_HTTPHEADER     => [
+                        'Authorization: Bearer ' . $cle,
+                        'Content-Type: application/json',
+                    ],
+                    CURLOPT_RETURNTRANSFER => true,
+                    CURLOPT_TIMEOUT        => 10, // délai maximal en secondes
+                ]);
+                $reponse = curl_exec($ch);
+                $code = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+                curl_close($ch);
+
+                // dans le journal : seulement le code, jamais le lien ni l'adresse
+                if ($reponse === false || $code !== 202) {
+                    error_log('Relais : code ' . $code);
                 }
-            } catch (Exception $e) {
-                error_log("Erreur SMTP : " . $e->getMessage());
+            } else {
+                // en local : PHPMailer
+                $mail = new PHPMailer(true);
+                try {
+                    $mail->isSMTP();
+                    // Utilisation du serveur SMTP effectif de l'université (univ-mlv.fr)
+                    $mail->Host       = $_ENV['SMTP_HOST'] ?? 'smtp.univ-mlv.fr';
+                    $mail->SMTPAuth   = false;
+                    $mail->Port       = (int) ($_ENV['SMTP_PORT'] ?? 25);
+                    $mail->Timeout    = 5;
+                    $mail->CharSet    = 'UTF-8';
+
+                    $mail->setFrom('no-reply@univ-eiffel.fr', 'Boggle Online - UGE');
+                    $mail->addAddress($email);
+
+                
+                    $mail->isHTML(true);
+                    $mail->Subject = 'Boggle Online - Reinitialisation du mot de passe';
+                    $mail->Body    = "Pour réinitialiser votre mot de passe, cliquez ici : <a href='{$lien}'>{$lien}</a>";
+
+                    // Test explicite du retour de send()
+                    if ($mail->send()) {
+                        error_log("E-mail envoyé avec succès à " . $email);
+                    } else {
+                        error_log("Échec lors de l'envoi de l'e-mail.");
+                    }
+                } catch (Exception $e) {
+                    error_log("Erreur SMTP : " . $e->getMessage());
+                }
             }
         }
 
